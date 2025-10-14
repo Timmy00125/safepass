@@ -1,0 +1,776 @@
+openapi: 3.1.0
+info:
+  title: SafePass API
+  version: 1.0.0
+  description: |
+    FastAPI backend for SafePass secure document vault.
+    
+    **Key Features**:
+    - Document upload and retrieval (encrypted client-side)
+    - Verification request management
+    - Mock zero-knowledge proof generation
+    - Emergency access configuration
+    - Audit log retrieval (from blockchain events)
+    
+    **Security**: All documents are encrypted client-side before upload.
+    The backend stores encrypted blobs and has no ability to decrypt them.
+
+servers:
+  - url: http://localhost:8000
+    description: Local development server
+  - url: https://api.safepass.demo
+    description: Demo deployment (if applicable)
+
+tags:
+  - name: documents
+    description: Document upload, retrieval, and deletion
+  - name: verifications
+    description: Verification request and proof generation
+  - name: emergency
+    description: Emergency access configuration
+  - name: audit
+    description: Audit log retrieval (from blockchain)
+  - name: health
+    description: Health check endpoint
+
+paths:
+  # ========== HEALTH CHECK ==========
+  /health:
+    get:
+      tags: [health]
+      summary: Health check
+      description: Returns API status and version
+      operationId: healthCheck
+      responses:
+        '200':
+          description: API is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ok"
+                  version:
+                    type: string
+                    example: "1.0.0"
+
+  # ========== DOCUMENTS ==========
+  /api/documents/upload:
+    post:
+      tags: [documents]
+      summary: Upload encrypted document
+      description: |
+        Uploads an encrypted document file and its metadata.
+        The file must be encrypted client-side before upload.
+        Returns the document ID and hash for blockchain registration.
+      operationId: uploadDocument
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+                - name
+                - type
+                - owner
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Encrypted document file (max 25MB)
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  description: User-provided document name
+                type:
+                  $ref: '#/components/schemas/DocumentType'
+                owner:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+                  description: Owner's Ethereum address
+      responses:
+        '200':
+          description: Document uploaded successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documentId:
+                    type: string
+                    format: uuid
+                  hash:
+                    type: string
+                    pattern: '^0x[a-fA-F0-9]{64}$'
+                    description: SHA-256 hash of original file
+                  uploadTimestamp:
+                    type: integer
+                    format: int64
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          description: File too large (max 25MB)
+
+  /api/documents/{userAddress}:
+    get:
+      tags: [documents]
+      summary: List user's documents
+      description: Returns metadata for all documents owned by the user
+      operationId: listDocuments
+      parameters:
+        - name: userAddress
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+          description: User's Ethereum address
+      responses:
+        '200':
+          description: List of documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/documents/{userAddress}/{documentId}:
+    get:
+      tags: [documents]
+      summary: Download document
+      description: Returns the encrypted document file
+      operationId: getDocument
+      parameters:
+        - name: userAddress
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Encrypted document file
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Document not found
+
+    delete:
+      tags: [documents]
+      summary: Delete document
+      description: Permanently deletes a document (cannot be undone)
+      operationId: deleteDocument
+      parameters:
+        - name: userAddress
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Document deleted successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Document deleted successfully"
+        '404':
+          description: Document not found
+
+  # ========== VERIFICATIONS ==========
+  /api/verifications/request:
+    post:
+      tags: [verifications]
+      summary: Submit verification request
+      description: Verifier submits a request to prove a claim about a user's document
+      operationId: requestVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - verifierAddress
+                - userAddress
+                - claim
+                - documentType
+              properties:
+                verifierAddress:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+                userAddress:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+                claim:
+                  $ref: '#/components/schemas/ClaimType'
+                documentType:
+                  $ref: '#/components/schemas/DocumentType'
+      responses:
+        '200':
+          description: Verification request created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requestId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [pending]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/verifications/{userAddress}:
+    get:
+      tags: [verifications]
+      summary: List verification requests
+      description: Returns all verification requests for a user (pending, approved, denied)
+      operationId: listVerificationRequests
+      parameters:
+        - name: userAddress
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RequestStatus'
+          description: Filter by status
+      responses:
+        '200':
+          description: List of verification requests
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VerificationRequest'
+
+  /api/verifications/approve:
+    post:
+      tags: [verifications]
+      summary: Approve verification request
+      description: |
+        User approves a verification request, generating a mock ZK proof.
+        In production, this would call a ZK circuit prover.
+      operationId: approveVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - requestId
+                - documentId
+                - userAddress
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                documentId:
+                  type: string
+                  format: uuid
+                  description: Document used to generate proof
+                userAddress:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+      responses:
+        '200':
+          description: Verification approved, proof generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationProof'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: Request or document not found
+
+  /api/verifications/deny:
+    post:
+      tags: [verifications]
+      summary: Deny verification request
+      description: User denies a verification request (no information disclosed)
+      operationId: denyVerification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - requestId
+                - userAddress
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                userAddress:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+      responses:
+        '200':
+          description: Verification denied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Verification request denied"
+        '404':
+          description: Request not found
+
+  # ========== EMERGENCY ACCESS ==========
+  /api/emergency/grant:
+    post:
+      tags: [emergency]
+      summary: Grant emergency access
+      description: User pre-authorizes a verifier for emergency access to a document
+      operationId: grantEmergencyAccess
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - userAddress
+                - verifierAddress
+                - documentId
+                - timeLimit
+              properties:
+                userAddress:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+                verifierAddress:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+                documentId:
+                  type: string
+                  format: uuid
+                timeLimit:
+                  type: integer
+                  minimum: 3600
+                  maximum: 2592000
+                  description: Access duration in seconds (1 hour to 30 days)
+      responses:
+        '200':
+          description: Emergency access granted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmergencyAccessGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: Document not found
+
+  /api/emergency/{userAddress}:
+    get:
+      tags: [emergency]
+      summary: List emergency access grants
+      description: Returns all emergency access grants for a user
+      operationId: listEmergencyAccess
+      parameters:
+        - name: userAddress
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/GrantStatus'
+          description: Filter by status
+      responses:
+        '200':
+          description: List of emergency access grants
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EmergencyAccessGrant'
+
+  /api/emergency/revoke:
+    post:
+      tags: [emergency]
+      summary: Revoke emergency access
+      description: User manually revokes an emergency access grant
+      operationId: revokeEmergencyAccess
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - grantId
+                - userAddress
+              properties:
+                grantId:
+                  type: string
+                  format: uuid
+                userAddress:
+                  type: string
+                  pattern: '^0x[a-fA-F0-9]{40}$'
+      responses:
+        '200':
+          description: Emergency access revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Emergency access revoked successfully"
+        '404':
+          description: Grant not found
+
+  # ========== AUDIT LOG ==========
+  /api/audit/{userAddress}:
+    get:
+      tags: [audit]
+      summary: Fetch audit log
+      description: |
+        Returns complete audit log for a user by querying blockchain events.
+        Results are sorted by timestamp (newest first).
+      operationId: getAuditLog
+      parameters:
+        - name: userAddress
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^0x[a-fA-F0-9]{40}$'
+        - name: eventType
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/AuditEventType'
+          description: Filter by event type
+        - name: fromBlock
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: Start block number (default earliest)
+        - name: toBlock
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: End block number (default latest)
+      responses:
+        '200':
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditLogEntry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+# ========== COMPONENTS ==========
+components:
+  schemas:
+    # ===== ENUMS =====
+    DocumentType:
+      type: string
+      enum:
+        - passport
+        - drivers_license
+        - birth_certificate
+        - medical_record
+        - insurance_card
+        - other
+      description: Type of identity document
+
+    SharingStatus:
+      type: string
+      enum:
+        - not_shared
+        - shared
+        - emergency_enabled
+      description: Current document sharing status
+
+    ClaimType:
+      type: string
+      enum:
+        - over_18
+        - over_21
+        - valid_license
+        - identity_verified
+        - us_citizen
+      description: Verifiable claim about a document
+
+    RequestStatus:
+      type: string
+      enum:
+        - pending
+        - approved
+        - denied
+        - expired
+      description: Verification request status
+
+    GrantStatus:
+      type: string
+      enum:
+        - active
+        - expired
+        - revoked
+        - activated
+      description: Emergency access grant status
+
+    AuditEventType:
+      type: string
+      enum:
+        - document_registered
+        - document_deleted
+        - verification_requested
+        - verification_approved
+        - verification_denied
+        - emergency_access_granted
+        - emergency_access_revoked
+        - emergency_access_activated
+      description: Type of audit log event
+
+    # ===== ENTITIES =====
+    Document:
+      type: object
+      required:
+        - id
+        - name
+        - type
+        - hash
+        - uploadTimestamp
+        - sharingStatus
+        - owner
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        type:
+          $ref: '#/components/schemas/DocumentType'
+        hash:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{64}$'
+          description: SHA-256 hash of original file
+        uploadTimestamp:
+          type: integer
+          format: int64
+        sharingStatus:
+          $ref: '#/components/schemas/SharingStatus'
+        owner:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{40}$'
+
+    VerificationRequest:
+      type: object
+      required:
+        - id
+        - verifierAddress
+        - userAddress
+        - claim
+        - documentType
+        - requestTimestamp
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        verifierAddress:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{40}$'
+        userAddress:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{40}$'
+        claim:
+          $ref: '#/components/schemas/ClaimType'
+        documentType:
+          $ref: '#/components/schemas/DocumentType'
+        requestTimestamp:
+          type: integer
+          format: int64
+        status:
+          $ref: '#/components/schemas/RequestStatus'
+        documentId:
+          type: string
+          format: uuid
+          description: Set when approved
+
+    VerificationProof:
+      type: object
+      required:
+        - id
+        - requestId
+        - claim
+        - result
+        - proofData
+        - proofType
+        - timestamp
+      properties:
+        id:
+          type: string
+          format: uuid
+        requestId:
+          type: string
+          format: uuid
+        claim:
+          $ref: '#/components/schemas/ClaimType'
+        result:
+          type: boolean
+          description: true = claim verified
+        proofData:
+          type: string
+          pattern: '^0x[a-fA-F0-9]+$'
+          description: Mock ZK proof hex string
+        proofType:
+          type: string
+          enum: [zk-snark-mock]
+        timestamp:
+          type: integer
+          format: int64
+        expiresAt:
+          type: integer
+          format: int64
+          description: Proof expiration (optional)
+
+    EmergencyAccessGrant:
+      type: object
+      required:
+        - id
+        - userAddress
+        - verifierAddress
+        - documentId
+        - documentHash
+        - timeLimit
+        - grantedAt
+        - expiresAt
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        userAddress:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{40}$'
+        verifierAddress:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{40}$'
+        documentId:
+          type: string
+          format: uuid
+        documentHash:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{64}$'
+        timeLimit:
+          type: integer
+          minimum: 3600
+          maximum: 2592000
+          description: Duration in seconds (1h - 30d)
+        grantedAt:
+          type: integer
+          format: int64
+        expiresAt:
+          type: integer
+          format: int64
+        status:
+          $ref: '#/components/schemas/GrantStatus'
+
+    AuditLogEntry:
+      type: object
+      required:
+        - id
+        - eventType
+        - userAddress
+        - actorAddress
+        - timestamp
+        - blockNumber
+        - transactionHash
+      properties:
+        id:
+          type: string
+          description: "{txHash}-{logIndex}"
+        eventType:
+          $ref: '#/components/schemas/AuditEventType'
+        userAddress:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{40}$'
+        actorAddress:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{40}$'
+          description: Who performed the action
+        documentHash:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{64}$'
+          description: Document hash (if applicable)
+        timestamp:
+          type: integer
+          format: int64
+        blockNumber:
+          type: integer
+        transactionHash:
+          type: string
+          pattern: '^0x[a-fA-F0-9]{64}$'
+        details:
+          type: object
+          additionalProperties: true
+          description: Event-specific data
+
+  responses:
+    BadRequest:
+      description: Invalid request parameters
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              detail:
+                type: string
+                example: "Invalid Ethereum address format"
