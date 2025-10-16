@@ -22,7 +22,7 @@
 
 - [x] T001 Create project directory structure: `backend/`, `frontend/`, `contracts/` per plan.md
 - [x] T002 [P] Initialize Next.js 15 frontend with TypeScript in `frontend/` (includes app router, Tailwind CSS)
-- [ ] T003 [P] Initialize Python FastAPI backend with virtual environment in `backend/`
+- [x] T003 [P] Initialize Python FastAPI backend with virtual environment in `backend/`
 - [ ] T004 [P] Initialize Hardhat project for Solidity contracts in `contracts/`
 - [ ] T005 [P] Install shadcn/ui components in frontend (button, card, dialog, table, toast, form, input, select)
 - [ ] T006 [P] Install frontend dependencies: viem, wagmi, React Query, Tailwind CSS in `frontend/package.json`
